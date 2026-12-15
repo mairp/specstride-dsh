@@ -16,10 +16,10 @@
  * by feature, read-only). Pure over a small filesystem port so tests inject files.
  */
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { homedir, hostname } from "node:os";
 import { join } from "node:path";
-                                                                                                            
+                                                                                                                         
 import {
   capText,
   describeProcess,
@@ -43,6 +43,7 @@ import {
                  
 } from "./run-detail.js";
 import { featureSessions,                     } from "./dsh-sessions.js";
+import { classicLiveness, classicRunHistory, livenessBanner,                      } from "./classic-liveness.js";
 
                       
                                               
@@ -55,6 +56,8 @@ import { featureSessions,                     } from "./dsh-sessions.js";
                                  
                                                                                             
                                               
+                                                                                                               
+                                                        
   
 
 export const nodeFs         = {
@@ -92,6 +95,22 @@ export const nodeFs         = {
       return readFileSync(path);
     } catch {
       return null;
+    }
+  },
+  tail: (path, bytes) => {
+    let fd                = null;
+    try {
+      fd = openSync(path, "r");
+      const size = statSync(path).size;
+      const length = Math.min(size, bytes);
+      const buffer = Buffer.alloc(length);
+      readSync(fd, buffer, 0, length, size - length);
+      const text = buffer.toString("utf8");
+      return length < size ? text.slice(text.indexOf("\n") + 1) : text;
+    } catch {
+      return null;
+    } finally {
+      if (fd !== null) closeSync(fd);
     }
   },
 };
@@ -132,7 +151,7 @@ export function parsePhases(text        )          {
   return phases;
 }
 
-                                                                                                                                              
+                                                                                                                                                                     
 
 function toEvent(raw         )               {
   if (typeof raw !== "object" || raw === null) return null;
@@ -150,6 +169,7 @@ function toEvent(raw         )               {
     at: Number.isFinite(time) ? time : Number.isFinite(ts) ? ts : null,
     phase,
     outcome: typeof r.outcome === "string" ? r.outcome : null,
+    reason: typeof r.reason === "string" ? r.reason : null,
   };
 }
 
@@ -180,6 +200,10 @@ export function parseEvents(text        )          {
                       
                                                   
                       
+                                                        
+                        
+                                                                                         
+                  
   
 
 /** The facts of a feature's newest run; events without a feature join by run id. */
@@ -187,7 +211,7 @@ function latestRun(events                  , feature        )                  {
   let runId                = null;
   for (const e of events) if (e.feature === feature && e.runId !== null) runId = e.runId;
   if (runId === null) return null;
-  const facts           = { ended: false, outcome: null, currentPhase: null, activity: null, lastAt: null, done: new Set() };
+  const facts           = { ended: false, outcome: null, currentPhase: null, activity: null, lastAt: null, done: new Set(), runId };
   for (const e of events) {
     if (e.runId !== runId) continue;
     if (e.feature !== null && e.feature !== feature) continue;
@@ -219,7 +243,31 @@ function latestRun(events                  , feature        )                  {
         facts.ended = true;
         facts.outcome = e.outcome;
         break;
+      case "run_stop":
+        // Every orchestrator halt (stop flag, wall budget, max iterations) ends
+        // the run with run_stop instead of run_end.
+        facts.ended = true;
+        facts.outcome = e.reason === null ? "stopped" : `stopped: ${e.reason}`;
+        break;
     }
+  }
+  return facts;
+}
+
+/**
+ * The lock's verdict over the newest classic run (`classicLiveness`): a live
+ * lock keeps the run live however long it has been silent; a dead lock with
+ * no end event ends it as `crashed`. `unknown` (legacy or no lock) leaves the
+ * time rule in charge.
+ */
+function applyLiveness(facts                 , live                 )                  {
+  if (facts === null || facts.ended || facts.runId === null || facts.runId !== live.runId) return facts;
+  if (live.state === "running") facts.alive = true;
+  if (live.state === "crashed") {
+    facts.ended = true;
+    facts.outcome = "crashed";
+    facts.endLane = "failed";
+    facts.why = "the run's process is gone and no run_end was written";
   }
   return facts;
 }
@@ -244,7 +292,7 @@ export function featureCards(feature        , phases                  , approved
       // re-opened phase (an approval-invalid void, a relaunch) must show its
       // live lane, never the approval the run no longer honours.
       lane = run.activity ?? "proposing";
-      stale = run.lastAt !== null && now - run.lastAt > STALE_AFTER_MS;
+      stale = run.alive !== true && run.lastAt !== null && now - run.lastAt > STALE_AFTER_MS;
     } else if (allApproved || approvedGates.has(phase.number) || run?.done.has(phase.number) === true || (phase.tasks > 0 && phase.ticked === phase.tasks)) {
       lane = "approved";
     } else if (run !== null && current === phase.number) {
@@ -794,9 +842,19 @@ function tailText(text               )         {
 }
 
 /** The board of the workspace at `cwd`, or a `none` view when it holds no phased spec. */
-export function readWorkspaceView(cwd        , fs         = nodeFs, now         = Date.now(), home         = homedir(), proc           = procPortOf(fs))                             {
+export function readWorkspaceView(
+  cwd        ,
+  fs         = nodeFs,
+  now         = Date.now(),
+  home         = homedir(),
+  proc           = procPortOf(fs),
+  host         = hostname(),
+)                             {
   const eventsPath = join(cwd, ".specstride", "events.jsonl");
   const events = parseEvents(tailText(fs.read(eventsPath)));
+  // The classic engine's lock decides live / ended / crashed for its newest run.
+  const liveness = classicLiveness(cwd, fs, proc, host, events);
+  const history = classicRunHistory(cwd, fs, liveness);
   const workspaceId = workspaceIdOf(fs, cwd);
   const roots = controlRoots(workspaceId, home);
   const cards                  = [];
@@ -820,7 +878,7 @@ export function readWorkspaceView(cwd        , fs         = nodeFs, now         
     for (const n of ts.approvals) gates.add(n);
     tsSize += ts.size;
     tsCount += ts.count;
-    const bash = latestRun(events, feature);
+    const bash = applyLiveness(latestRun(events, feature), liveness);
     // The newer of the two engines' runs speaks for the feature.
     const run = ts.run !== null && (bash === null || (ts.run.lastAt ?? 0) >= (bash.lastAt ?? 0)) ? ts.run : bash;
     const touched = run !== null || gates.size > 0 || phases.some((p) => p.ticked > 0);
@@ -855,6 +913,8 @@ export function readWorkspaceView(cwd        , fs         = nodeFs, now         
   }
   const live = cards.some((c) => (c.lane === "proposing" || c.lane === "verifying" || c.lane === "reviewing") && c.flags.stale !== true);
   const state = cards.length === 0 ? "none" : live ? "running" : "idle";
+  const classic = liveness.runId === null && history.runs.length === 0 ? null : classicSummary(liveness, now);
+  churn.push(classic === null ? null : [classic.state, classic.runId, classic.banner], history.runs.map((r) => [r.runId, r.outcome]));
   const lanes = WORKSPACE_LANES.map((lane) => ({ lane, cards: cards.filter((c) => c.lane === lane).map((c) => c.id) }));
   const signature = createHash("sha256")
     .update(JSON.stringify([cards.map((c) => [c.id, c.lane, c.flags.stale]), attention.map((a) => [a.key, a.oneLine]), churn]))
@@ -879,6 +939,21 @@ export function readWorkspaceView(cwd        , fs         = nodeFs, now         
     cursor: { offset: fs.size(eventsPath) + tsSize, lastSeq: events.length + tsCount },
     signature: { token: signature },
     featureDetails,
+    ...(classic === null ? {} : { classic }),
+    ...(history.runs.length === 0 ? {} : { runHistory: { runs: history.runs, omitted: history.omitted } }),
+  };
+}
+
+/** The classic engine's liveness as the view carries it (additive, optional). */
+function classicSummary(live                 , now        )              {
+  return {
+    state: live.state,
+    runId: live.runId,
+    feature: live.feature,
+    outcome: live.outcome,
+    at: live.at === null ? null : new Date(live.at).toISOString(),
+    lock: live.lock,
+    banner: livenessBanner(live, now),
   };
 }
 

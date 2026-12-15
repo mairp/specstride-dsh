@@ -100,6 +100,24 @@ import { SCHEMA_ID, MAJOR_RANGE } from "./generated/contract-values.js";
                            
   
 
+/**
+ * The classic (bash) engine's liveness of the workspace's newest run, from its
+ * lock file and event stream (additive, optional; workspace reader only).
+ * `state`: ended | running | crashed | unknown; `lock`: absent | live | dead | legacy | foreign.
+ */
+                           
+                
+                       
+                         
+                         
+                    
+               
+                                                                               
+                        
+  
+/** One classic run of the workspace (newest first in `runHistory.runs`). */
+                                                                                                                            
+
                                                                                                                                     
                           
                 
@@ -132,6 +150,10 @@ import { SCHEMA_ID, MAJOR_RANGE } from "./generated/contract-values.js";
                                                  
                                                               
                
+                                                                                 
+                        
+                                                                                                             
+                                                    
   
 
                                                                                       

@@ -11,9 +11,11 @@
  * adapter. The module defines no browser-global property and no stored key: the
  * DOM is confined to the pane container and its style tag.
  */
-import { startPanePoller, type Pane as PollerPane } from "./poller.ts";
+import { startPanePoller, TOKEN_HEADER, TOKEN_META_PATTERN, type Pane as PollerPane } from "./poller.ts";
 import { toReact } from "./react-adapter.ts";
-import { boardTree } from "../shared/board-tree.ts";
+import { boardTree, DEFAULT_PREFIX } from "../shared/board-tree.ts";
+import { el } from "../shared/tree.ts";
+import { pickerList, pickerTree, type PickerWorkspace } from "../shared/picker-tree.ts";
 import styles from "./generated-styles.ts";
 
 export const VIEW_PATH = "/specstride/view";
@@ -46,8 +48,17 @@ export type ClientCtx = {
   effect?: (body: () => unknown, label?: string) => unknown;
 };
 
-/** An open pane: dispose it, or open/close the detail of one card (F121-FR-022). */
-export type Pane = { dispose: () => void; select: (cardId: string | null) => void; selected: () => string | null };
+/**
+ * An open pane: dispose it, open/close the detail of one card (F121-FR-022),
+ * load the known-workspace list, or show another known workspace.
+ */
+export type Pane = {
+  dispose: () => void;
+  select: (cardId: string | null) => void;
+  selected: () => string | null;
+  openPicker?: () => void;
+  pick?: (path: string | null) => void;
+};
 
 /** Where a pane draws: the imperative container (style tag, notes) and the board element sink. */
 export type PaneHost = {
@@ -99,15 +110,29 @@ export function openPane(host: PaneHost, sessionId: string, reactOf: () => React
       },
       select() {},
       selected: () => null,
+      openPicker() {},
+      pick() {},
     };
   }
 
   let latestView: Record<string, unknown> | undefined;
+  let latestTree: TreeNode | undefined;
   let selectedId: string | null = null;
+  // The workspace picker: null = the session's own workspace.
+  let workspace: string | null = null;
+  let known: PickerWorkspace[] | null = null;
+  let pickerError: string | null = null;
+  const compose = (tree: TreeNode | undefined): TreeNode =>
+    el("div", { "data-kanban-shell": "" }, [pickerTree({ workspace, known, error: pickerError }, DEFAULT_PREFIX), ...(tree === undefined ? [] : [tree])]) as TreeNode;
   const show = (tree: TreeNode, view?: Record<string, unknown>): void => {
     if (view !== undefined) latestView = view;
+    latestTree = tree;
     const react = reactOf();
-    if (react !== undefined) pane.update?.(toReact(tree, react));
+    if (react !== undefined) pane.update?.(toReact(compose(tree), react));
+  };
+  const showChrome = (): void => {
+    const react = reactOf();
+    if (react !== undefined) pane.update?.(toReact(compose(latestTree), react));
   };
   /**
    * The staleness line enters the pane as text, never as markup (F121-FR-012).
@@ -131,22 +156,48 @@ export function openPane(host: PaneHost, sessionId: string, reactOf: () => React
     }
     statusNode.textContent = text;
   };
-  const poller: PollerPane = startPanePoller(
-    {
-      sessionId,
-      timers,
-      render: (tree, _react, view) => show(tree, view),
-      stale: line,
-      message: line,
-      fresh,
-      token: tokenOf(doc),
-      selected: () => selectedId,
-    },
-    reactOf,
-  );
+  const start = (): PollerPane =>
+    startPanePoller(
+      {
+        sessionId,
+        workspace,
+        timers,
+        render: (tree, _react, view) => show(tree, view),
+        stale: line,
+        message: line,
+        fresh,
+        token: tokenOf(doc),
+        selected: () => selectedId,
+      },
+      reactOf,
+    );
+  let poller: PollerPane = start();
+  let disposed = false;
+
+  /** The view token for a list request: the page's, or a fresh one from the index (R5). */
+  const listToken = async (fresh: boolean): Promise<string | null> => {
+    if (!fresh) return tokenOf(doc);
+    const page = await fetch("/", { cache: "no-store" });
+    const match = TOKEN_META_PATTERN.exec(await page.text());
+    return match === null ? null : (match[1] ?? null);
+  };
+  const loadKnown = async (): Promise<void> => {
+    for (const fresh of [false, true]) {
+      const token = await listToken(fresh);
+      const response = await fetch(`${VIEW_PATH}?workspaces=1`, { cache: "no-store", ...(token === null ? {} : { headers: { [TOKEN_HEADER]: token } }) });
+      const list = pickerList(await response.json());
+      if (list !== null) {
+        known = list;
+        pickerError = null;
+        return;
+      }
+    }
+    pickerError = "workspace list unavailable";
+  };
 
   return {
     dispose() {
+      disposed = true;
       poller.dispose();
       if (style !== undefined) {
         if (typeof style.remove === "function") style.remove();
@@ -159,6 +210,31 @@ export function openPane(host: PaneHost, sessionId: string, reactOf: () => React
       if (latestView !== undefined) show(boardTree(latestView as never, { selectedId }) as TreeNode);
     },
     selected: () => selectedId,
+    // The picker's list is fetched only when asked for: no request until then.
+    openPicker() {
+      if (known !== null) return;
+      loadKnown()
+        .catch(() => {
+          pickerError = "workspace list unavailable";
+        })
+        .finally(() => {
+          if (!disposed) showChrome();
+        });
+    },
+    // Another workspace: a fresh poller for it (its own cursor and run binding);
+    // the board of the previous one is dropped so two workspaces never mix.
+    pick(path) {
+      const next = path === null || path === "" ? null : path;
+      if (next === workspace || disposed) return;
+      workspace = next;
+      poller.dispose();
+      latestView = undefined;
+      latestTree = undefined;
+      selectedId = null;
+      fresh();
+      showChrome();
+      poller = start();
+    },
   };
 }
 
@@ -227,6 +303,27 @@ export function detailEvent(event: Eventish, pane: Pick<Pane, "select" | "select
   }
 }
 
+/**
+ * The picker's pointer and change events, delegated on the pane's wrapper like
+ * the card detail's: a click on the "Other workspace" button loads the list; a
+ * change of the select shows the chosen workspace. True when the event was the picker's.
+ */
+export function pickerEvent(event: Eventish, pane: Pick<Pane, "openPicker" | "pick">): boolean {
+  const target = event.target as (Elementish & { value?: unknown }) | undefined;
+  if (event.type === "change") {
+    const select = target?.closest?.("[data-kanban-workspace]");
+    if (select === null || select === undefined) return false;
+    const value = (select as { value?: unknown }).value;
+    pane.pick?.(typeof value === "string" ? value : null);
+    return true;
+  }
+  if (event.type === "click" && target?.closest?.("[data-kanban-pick]")) {
+    pane.openPicker?.();
+    return true;
+  }
+  return false;
+}
+
 type Hooks = {
   createElement: (...args: unknown[]) => unknown;
   useRef?: <T>(value: T) => { current: T };
@@ -268,11 +365,13 @@ export function kanbanView(reactOf: () => Reactish | undefined): (props: { sessi
     }, [props.sessionId]);
     const onEvent = (event: Eventish): void => {
       const pane = paneRef.current;
-      if (pane !== null) detailEvent(event, pane, outer.current as Elementish | null);
+      if (pane === null) return;
+      if (pickerEvent(event, pane)) return;
+      detailEvent(event, pane, outer.current as Elementish | null);
     };
     return React.createElement(
       "div",
-      { className: "ssk-00000000", "data-kanban-pane": "", ref: outer, onClick: onEvent, onKeyDown: onEvent },
+      { className: "ssk-00000000", "data-kanban-pane": "", ref: outer, onClick: onEvent, onKeyDown: onEvent, onChange: onEvent },
       React.createElement("div", { ref, "data-kanban-host": "" }),
       board,
     );

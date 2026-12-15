@@ -126,6 +126,8 @@ export function boardTree(input: ReadView | BoardModel, options: TreeOptions = {
   }
 
   const view = "banners" in input ? null : (input as ReadView);
+  const classic = view === null ? null : classicTree(view, prefix);
+  if (classic !== null) children.push(...classic);
   const summary = board.windowed === true ? null : summaryTree(board, view, prefix);
   if (summary !== null) children.push(summary);
 
@@ -170,6 +172,38 @@ export function boardTree(input: ReadView | BoardModel, options: TreeOptions = {
     role: "region",
     "aria-label": "Specstride run",
   }, children);
+}
+
+/** At most this many rows of the run history list; the rest are counted. */
+export const HISTORY_ROWS = 20;
+
+/**
+ * The classic engine's liveness line ("ended 3 h ago — all_approved") and the
+ * workspace's run history (every run id, newest first, with its outcome), from
+ * the view's optional `classic` / `runHistory` (workspace reader). Pure: it
+ * prints what the view carries.
+ */
+function classicTree(view: ReadView, prefix: string): Node[] {
+  const out: Node[] = [];
+  const classic = view.classic;
+  if (classic !== undefined && classic !== null && typeof classic.banner === "string" && classic.banner !== "") {
+    out.push(txt("div", { role: "status", "data-classic": classic.state, class: `${prefix}-classic` }, `Classic run: ${classic.banner}`));
+  }
+  const history = view.runHistory;
+  if (history !== undefined && history !== null && Array.isArray(history.runs) && history.runs.length > 0) {
+    const rows: Node[] = history.runs.slice(0, HISTORY_ROWS).map((run) => {
+      const parts = [run.runId, run.feature, run.outcome, run.endedAt === null ? null : `ended ${shortTime(run.endedAt)}`].filter((x) => x !== null);
+      return txt("li", { "data-outcome": run.outcome, class: `${prefix}-history-row` }, parts.join(" · "));
+    });
+    const more = history.runs.length - Math.min(history.runs.length, HISTORY_ROWS) + (history.omitted ?? 0);
+    if (more > 0) rows.push(txt("li", { class: `${prefix}-history-more` }, `and ${more} older run${more === 1 ? "" : "s"}`));
+    const total = history.runs.length + (history.omitted ?? 0);
+    out.push(el("details", { "data-run-history": "", class: `${prefix}-history` }, [
+      txt("summary", { class: `${prefix}-history-title` }, `Run history (${total} run${total === 1 ? "" : "s"})`),
+      el("ol", { class: `${prefix}-history-list` }, rows),
+    ]));
+  }
+  return out;
 }
 
 /** At most this many feature rows in the run strip; the rest are counted. */

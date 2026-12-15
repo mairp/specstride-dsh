@@ -17,7 +17,7 @@ export const CLIENT_LIMIT_MS = 35_000;
 const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
 /** The view token header (T-41); the same name the server half's meta carries. */
 export const TOKEN_HEADER = "specstride-view-token";
-const TOKEN_META_PATTERN = new RegExp(`<meta\\s+name="${TOKEN_HEADER}"\\s+content="([A-Za-z0-9_-]{43})"\\s*/*>`);
+export const TOKEN_META_PATTERN = new RegExp(`<meta\\s+name="${TOKEN_HEADER}"\\s+content="([A-Za-z0-9_-]{43})"\\s*/*>`);
 
 type TreeNode = { tag: string; attrs: Readonly<Record<string, string>>; text?: string; children: readonly TreeNode[] };
 type Reactish = { createElement: (...args: unknown[]) => unknown };
@@ -32,6 +32,8 @@ type Answer = {
 
 export type PollerOptions = {
   sessionId: string;
+  /** A known workspace picked by path; when set it is asked for instead of the session's own. */
+  workspace?: string | null;
   timers: Timers;
   /** One fetch; the poller passes an `AbortSignal` it may abort at the limit. */
   fetch: (url: string, init: { signal: AbortSignal; cache?: string; headers?: Record<string, string> }) =>
@@ -172,7 +174,10 @@ export function startPoller(options: PollerOptions): Poller {
           return;
         }
       }
-      const url = `${VIEW_PATH}?session=${encodeURIComponent(options.sessionId)}${cursor === null ? "" : `&cursor=${encodeURIComponent(cursor)}`}`;
+      const target = typeof options.workspace === "string" && options.workspace !== ""
+        ? `workspace=${encodeURIComponent(options.workspace)}`
+        : `session=${encodeURIComponent(options.sessionId)}`;
+      const url = `${VIEW_PATH}?${target}${cursor === null ? "" : `&cursor=${encodeURIComponent(cursor)}`}`;
       limitTimer = setTimeout(() => {
         if (mine !== generation || disposed) return;
         controller?.abort();
@@ -239,6 +244,7 @@ export type Pane = { dispose: () => void };
 export function startPanePoller(
   options: {
     sessionId: string;
+    workspace?: string | null;
     timers: Timers;
     render: (tree: TreeNode, react: Reactish | undefined, view: Record<string, unknown>) => void;
     stale: (text: string) => void;
@@ -252,6 +258,7 @@ export function startPanePoller(
 ): Pane {
   return startPoller({
     sessionId: options.sessionId,
+    workspace: options.workspace ?? null,
     timers: options.timers,
     fetch: (url, init) => fetch(url, init) as Promise<{ json: () => Promise<Answer> }>,
     render: (view) => options.render(boardTree(view as never, { selectedId: options.selected?.() ?? null }), reactOf(), view),

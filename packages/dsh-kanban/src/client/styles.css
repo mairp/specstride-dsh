@@ -736,3 +736,62 @@
 .ssk-00000000 .ssk-00000000-norun {
   color: var(--dsw-alias-label-secondary);
 }
+
+/* ---- workspace picker, classic liveness line, run history ---- */
+
+.ssk-00000000 .ssk-00000000-picker {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.25rem 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.ssk-00000000 .ssk-00000000-picker-button,
+.ssk-00000000 .ssk-00000000-picker-select {
+  max-width: 100%;
+  padding: 0.125rem 0.5rem;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 0.25rem;
+  font: inherit;
+}
+
+.ssk-00000000 .ssk-00000000-picker-error {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.ssk-00000000 .ssk-00000000-classic {
+  padding: 0.25rem 0.5rem;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 0.25rem;
+  overflow-wrap: anywhere;
+}
+
+.ssk-00000000 .ssk-00000000-classic[data-classic="crashed"] {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.ssk-00000000 .ssk-00000000-history {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.ssk-00000000 .ssk-00000000-history-title {
+  cursor: pointer;
+  color: var(--dsw-alias-label-primary);
+}
+
+.ssk-00000000 .ssk-00000000-history-list {
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.ssk-00000000 .ssk-00000000-history-row,
+.ssk-00000000 .ssk-00000000-history-more {
+  color: var(--dsw-alias-label-caption);
+  overflow-wrap: anywhere;
+}
