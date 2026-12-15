@@ -100,6 +100,24 @@ export type FeatureDetail = {
   usageNote: string | null;
 };
 
+/**
+ * The classic (bash) engine's liveness of the workspace's newest run, from its
+ * lock file and event stream (additive, optional; workspace reader only).
+ * `state`: ended | running | crashed | unknown; `lock`: absent | live | dead | legacy | foreign.
+ */
+export type ViewClassic = {
+  state: string;
+  runId: string | null;
+  feature: string | null;
+  outcome: string | null;
+  at: string | null;
+  lock: string;
+  /** "ended 3 h ago — all_approved (run …)", or null when nothing is known. */
+  banner: string | null;
+};
+/** One classic run of the workspace (newest first in `runHistory.runs`). */
+export type ViewRun = { runId: string; feature: string; startedAt: string | null; endedAt: string | null; outcome: string };
+
 export type ViewAttention = { kind: string; key: string; since: string | null; oneLine: string; need: string | null; next: string };
 export type ViewBudget = {
   scope: string;
@@ -132,6 +150,10 @@ export type ReadView = {
   featureDetails?: Record<string, FeatureDetail>;
   /** The server's clock when the view was built, optional. */
   now?: string;
+  /** The classic engine's liveness (workspace reader), optional and additive. */
+  classic?: ViewClassic;
+  /** Every classic run of the workspace, newest first, bounded (workspace reader), optional and additive. */
+  runHistory?: { runs: ViewRun[]; omitted: number };
 };
 
 export type AcceptResult = { ok: true; view: ReadView } | { ok: false; line: string };

@@ -9,7 +9,9 @@
  */
 import { resolveWorkspace, SESSION_ID_PATTERN, type HostCtx } from "./workspace.ts";
 import { status, wait, type StatusResult, type WaitResult } from "./cli.ts";
-import { readerCursor, readWorkspaceView } from "./workspace-view.ts";
+import { nodeFs, readerCursor, readWorkspaceView } from "./workspace-view.ts";
+import { knownWorkspaces, knownWorkspacesMemo, type KnownWorkspace } from "./known-workspaces.ts";
+import { homedir } from "node:os";
 import { refusalLine } from "../shared/view-read.ts";
 import { TOKEN_HEADER, type TokenGate } from "./token.ts";
 
@@ -80,6 +82,28 @@ export function forgetEngines(): void {
 export async function answerSession(ctx: HostCtx, sessionId: string, cursor?: string | null, now: number = Date.now()): Promise<Reply> {
   const resolved = await resolveWorkspace(ctx, sessionId);
   if (!resolved.ok) return reply(200, { answer: "no-run" }); // resolution failure: 0 CLI calls (F121-FR-007)
+  return answerCwd(resolved, cursor, now);
+}
+
+/**
+ * The known workspaces (the picker's list; see known-workspaces.ts), memoised
+ * for a minute. Replaceable for tests.
+ */
+let known: (now?: number) => KnownWorkspace[] = knownWorkspacesMemo(() => knownWorkspaces(nodeFs, homedir()));
+export function setKnownWorkspaces(list: (now?: number) => KnownWorkspace[]): void {
+  known = list;
+}
+
+/**
+ * The answer for a workspace picked by path (`?workspace=`): only a path of
+ * the known list is read; any other answers "bad-request" with 0 reads.
+ */
+export async function answerWorkspace(path: string, cursor?: string | null, now: number = Date.now()): Promise<Reply> {
+  if (!known(now).some((w) => w.path === path)) return reply(400, { answer: "bad-request" });
+  return answerCwd({ ok: true, cwd: path }, cursor, now);
+}
+
+async function answerCwd(resolved: { ok: true; cwd: string }, cursor: string | null | undefined, now: number): Promise<Reply> {
   // A reader-pinned workspace answers straight from the files (0 CLI calls).
   const pinnedUntil = readerPinned.get(resolved.cwd);
   if (pinnedUntil !== undefined) {
@@ -173,18 +197,24 @@ export function createViewHandler(ctx: HostCtx, gate?: TokenGate): (request: Req
     // 3. Token (T-41: admitted, live, never evicted) — before anything else runs.
     const token = headerValue(request, TOKEN_HEADER);
     if (gate !== undefined && !gate.admit(token)) return reply(403, { answer: "forbidden" });
-    // 4. The queries.
+    // 4. The queries. `?workspaces` lists the known workspaces (no CLI call,
+    //    no claim); `?workspace=<path>` reads a known workspace instead of the
+    //    session's own.
+    if (url.searchParams.has("workspaces")) return reply(200, { answer: "workspaces", workspaces: known() });
+    const workspace = url.searchParams.get("workspace");
     const session = url.searchParams.get("session") ?? "";
-    if (!SESSION_ID_PATTERN.test(session)) return reply(400, { answer: "bad-request" });
+    if (workspace === null && !SESSION_ID_PATTERN.test(session)) return reply(400, { answer: "bad-request" });
+    if (workspace !== null && (workspace === "" || workspace.length > 4096)) return reply(400, { answer: "bad-request" });
     const cursor = url.searchParams.get("cursor");
     if (cursor !== null && !CURSOR_PATTERN.test(cursor)) return reply(400, { answer: "bad-request" });
-    if (gate === undefined) return answerSession(ctx, session, cursor);
+    const answer = (): Promise<Reply> => (workspace !== null ? answerWorkspace(workspace, cursor) : answerSession(ctx, session, cursor));
+    if (gate === undefined) return answer();
 
     // One CLI call per token at a time (F121-FR-018).
     const live = token as string;
     if (!gate.claim(live)) return reply(429, { answer: "bad-request" });
     try {
-      const result = await answerSession(ctx, session, cursor);
+      const result = await answer();
       if (result.body.answer === "view") {
         const runId = (result.body.view as Viewish | undefined)?.runId;
         if (typeof runId !== "string") return result; // a view without a run id is not a run to bind

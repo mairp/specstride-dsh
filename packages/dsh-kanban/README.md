@@ -92,6 +92,29 @@ from files a Specstride workspace already holds (`src/server/workspace-view.ts`,
 | `/proc/<pid>/{stat,cmdline}`, `/proc/stat` | whether a recorded process is alive **and** is the recorded one (start time within 1 s), its harness, profile and model flags |
 | `~/.dsh/sessions/<cwd-slug>/session-*/session.jsonl.zstd`, parallel worker roots named after the feature's runs | tokens in/out, model calls, retries, rate limits and back-off per phase; the live proposer's step and last tool |
 
+**Classic runs: liveness and history** (`src/server/classic-liveness.ts`). The
+bash engine's `.specstride/lock` (or `lock.d/owner`) holds, since the
+orchestrator's JSON lock record, `{pid, starttime, run_id, host, started}` and
+is removed on exit after `run_end`/`run_stop`. For the newest classic run: an
+end event (`run_end`, or `run_stop` as `stopped: <reason>`) ⇒ `ended`; a JSON
+lock whose pid is alive with the recorded `/proc/<pid>/stat` field 22 ⇒
+`running` (never flagged stale, however long a pass is silent); a JSON lock with
+a dead or reused pid and no end event ⇒ `crashed` (the phase fails, one
+attention item); a legacy `<run_id> <date>` lock, no lock, or another host's ⇒
+the 2 h time rule (`STALE_AFTER_MS`) as before. The view carries an optional
+`classic` (state, run, outcome, `banner`: "ended 3 h ago — all_approved") and
+`runHistory` (every `features/<f>/runs/<run_id>`, newest first, with its
+outcome; 50 kept, the rest counted); the board prints both as text.
+
+**The workspace picker.** `GET /specstride/view?workspaces` lists the known
+workspaces: `~/.dsh/storages/workspace.json` plus the TS engine's control roots
+(`~/.specstride/workspaces/<id>`, whose cwd is recovered from its records and
+checked against the id = sha256(cwd)[0:16]); only paths holding `specs/` or
+`.specstride/`. `?workspace=<path>` answers for a path of that list instead of
+the session's own (any other path: `bad-request`, nothing read), so a repo with
+no open dsh session can be viewed. The pane shows an "Other workspace…" button;
+the list is fetched only when it is pressed.
+
 **Reconciliation.** The run that speaks for a feature is the newest run with a
 registry entry that is alive (pid and start time verified); else the newest
 run. `loop.json` is never consulted: the engine writes it once and leaves it on
